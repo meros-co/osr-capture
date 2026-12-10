@@ -49,7 +49,16 @@
                         # DRM fourcc/modifier constants are defined locally: no libdrm-dev either.
                         "sources": ["src/readback_linux.cc", "src/readback_linux_gpu.cc"],
                         "include_dirs": ["third_party/khronos"],
+                        "cflags_cc!": ["-fno-exceptions"],
                         "cflags_cc": ["-std=c++17", "-fexceptions"],
+                        "conditions": [
+                            [
+                                "target_arch=='x64'",
+                                {
+                                    "cflags_cc": ["-march=x86-64", "-mtune=generic"]
+                                }
+                            ]
+                        ],
                         "libraries": ["-l:libEGL.so.1", "-l:libGLESv2.so.2"]
                     }
                 ]
