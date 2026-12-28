@@ -1997,6 +1997,7 @@ struct ReadbackContext {
     // staging path for all formats — on the 11On12 device classic buffers/staging work unchanged; the
     // Stage-2 READBACK-heap copy-out is wired only into the two-phase convert path (the NDI hot path).
     bool Readback(uintptr_t handle, uint32_t width, uint32_t height, int format, std::vector<uint8_t>& out, std::string& err) {
+        videoOn = mediaOn = false;  // no layer on this path; the last consume on this context may have left one
         ComPtr<ID3D11Texture2D> shared;
         if (!OpenSharedTex(handle, shared, err)) return false;
 
@@ -2007,8 +2008,6 @@ struct ReadbackContext {
         bool ok;
         if (format == 1 || format == 2) ok = ReadbackConvert(shared.Get(), width, height, format == 2, out, err);
         else if (format == 3) ok = ReadbackRgba(shared.Get(), width, height, false, out, err);
-        // a plain BGRA copy cannot composite, so a layer forces the shader path
-        else if (videoOn) ok = ReadbackRgba(shared.Get(), width, height, true, out, err);
         else ok = ReadbackBgra(shared.Get(), width, height, out, err);
 
         if (haveKeyedMutex) keyedMutex->ReleaseSync(0);
