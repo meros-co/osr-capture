@@ -122,8 +122,7 @@ bool ReadbackDmabuf(const std::vector<DmabufPlane>& planes, uint64_t modifier, u
         std::string gerr;
         bool importFailed = false;
         if (linuxgpu::Consume(planes, modifier, width, height, format, key, 0, 0, gerr, importFailed)) {
-            size_t px = static_cast<size_t>(width) * height;
-            out.resize(format == 1 ? px * 2 : (format == 2 ? px * 3 : px * 4));
+            out.resize(ConvertedSize(width, height, format));
             bool ok = linuxgpu::Finish(key, out.data(), out.size(), nullptr, 0, err);
             if (poolKey.empty()) linuxgpu::ReleaseKey(key);
             return ok;

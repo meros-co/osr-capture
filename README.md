@@ -54,6 +54,10 @@ Pixel `format` codes, accepted wherever a `format` argument appears:
 | 1 | UYVY | `width * 2 * height` |
 | 2 | UYVA (UYVY + alpha plane) | `width * 2 * height + width * height` |
 | 3 | RGBA | `width * 4 * height` |
+| 5 | UYVY, BT.709 limited range (HD in NDI and SDI) | `width * 2 * height` |
+| 6 | UYVY, BT.601 limited range (SD in NDI and SDI) | `width * 2 * height` |
+
+Check `mainCardFormats` before using 5 or 6 for the main readback: older versions give BGRA for them.
 
 `source` is platform-dependent: on Windows/macOS the 8-byte `Buffer` from the paint event's
 `texture.textureInfo.sharedTextureHandle`; on Linux `{ planes: textureInfo.planes, modifier:

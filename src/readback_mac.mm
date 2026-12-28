@@ -528,7 +528,7 @@ bool GpuUsable(IOSurfaceRef surface, uint32_t width, uint32_t height) {
 
 size_t OutBytes(uint32_t w, uint32_t h, int format) {
     size_t px = static_cast<size_t>(w) * h;
-    if (format == 1) return px * 2;      // UYVY
+    if (format == 1 || IsPackedCard(format)) return px * 2;  // UYVY
     if (format == 2) return px * 3;      // UYVY + alpha plane
     return px * 4;                       // BGRA (0) / RGBA (3)
 }
@@ -716,6 +716,17 @@ bool RunGpu(IOSurfaceRef surface, uint32_t width, uint32_t height, int format, u
             [enc setBytes:&p length:sizeof(p) atIndex:1];
             [enc dispatchThreads:MTLSizeMake((width + 3) / 4, height, 1)
                 threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+            [enc endEncoding];
+        } else if (IsPackedCard(format)) {
+            // the pass the card targets use, at the source's size
+            ScParams p{width, height, width, height, static_cast<uint32_t>(format), width * 2 * height, vid};
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:ctx.psoCard];
+            [enc setTexture:tex atIndex:0];
+            [enc setTexture:vidTex atIndex:1];
+            [enc setBuffer:mainBuf offset:0 atIndex:0];
+            [enc setBytes:&p length:sizeof(p) atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(width / 2, height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
             [enc endEncoding];
         } else if (format == 3) {
             SwParams p{width, height, vid};
