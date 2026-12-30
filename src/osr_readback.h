@@ -37,6 +37,8 @@ inline size_t TargetBytes(const TargetSpec& t) {
     if (t.format == 7 || t.format == 8) return V210RowBytes(t.w) * t.h;
     return t.format == 1 ? px * 2 : (t.format == 2 ? px * 3 : px * 4);
 }
+// The 8-bit card formats: UYVY like format 1, which the main readback gives too.
+inline bool IsPackedCard(int format) { return format == 5 || format == 6; }
 // The card formats' fixed-point coefficients (x1024, applied to 8-bit R,G,B), shared by the CPU converter
 // and written out in every GPU kernel: Y = ((ky . rgb + 512) >> 10) + yOff and C = (kc . rgb + cOff * 1024
 // + 512) >> 10, every sum non-negative so the shift is a plain floor everywhere.

@@ -17,15 +17,23 @@ declare module "osr-capture" {
      * - `1` UYVY — packed 4:2:2 `width * 2 * height` (opaque; e.g. NDI/SDI without alpha).
      * - `2` UYVA — UYVY plane `width * 2 * height` + full-res alpha plane `width * height` (NDI with alpha).
      * - `3` RGBA — tightly-packed `width * 4 * height` (BGRA with R/B swapped; e.g. WebRTC's ImageData).
+     * - `5` UYVY, BT.709 limited range — `width * 2 * height` (HD in NDI and SDI). See {@link mainCardFormats}.
+     * - `6` UYVY, BT.601 limited range — `width * 2 * height` (SD in NDI and SDI). See {@link mainCardFormats}.
      *
      * The conversion/swizzle is done on the GPU during readback on every platform. Windows: a D3D11 compute
      * shader. macOS: a Metal compute kernel reading the IOSurface wrapped zero-copy as an MTLTexture, falling
      * back to a CPU convert of the locked surface when there is no Metal device (or the surface is not BGRA /
      * the width is not a multiple of 4). Linux: EGL dmabuf import + GLES3 fragment shaders when the headless
      * EGL path initialized, falling back to a CPU convert of the mmap'd LINEAR dmabuf otherwise. All paths
-     * produce identical bytes (BT.601 full range for 1/2, channel swap for 3).
+     * produce identical bytes (BT.601 full range for 1/2, channel swap for 3, the card formats' own for 5/6).
      */
-    export type ReadbackFormat = 0 | 1 | 2 | 3
+    export type ReadbackFormat = 0 | 1 | 2 | 3 | 5 | 6
+
+    /**
+     * True when the main readback takes formats `5` and `6`. Older versions give BGRA for them without an
+     * error, so check this first; there they are only available as targets (`cardFormats`).
+     */
+    export const mainCardFormats: boolean | undefined
 
     /**
      * Read back an Electron OSR shared texture into a CPU buffer, off the main thread.

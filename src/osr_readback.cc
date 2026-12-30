@@ -17,10 +17,10 @@
 
 namespace {
 
-// Output byte size per format: 0=BGRA (w*4*h), 1=UYVY (w*2*h), 2=UYVA (w*2*h + w*h = w*3*h).
+// Output byte size per format: 0=BGRA (w*4*h), 1/5/6=UYVY (w*2*h), 2=UYVA (w*2*h + w*h = w*3*h).
 size_t OutputSize(uint32_t w, uint32_t h, int format) {
     size_t px = static_cast<size_t>(w) * h;
-    if (format == 1) return px * 2;
+    if (format == 1 || osrcap::IsPackedCard(format)) return px * 2;
     if (format == 2) return px * 3;
     return px * 4;
 }
@@ -667,6 +667,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("mediaLayerSupported", Napi::Boolean::New(env, osrcap::MediaLayerSupported()));
     // targets (and convertBgraToCard) take the SDI card formats 5-8 (osr_readback.h)
     exports.Set("cardFormats", Napi::Boolean::New(env, true));
+    // the main readback takes the 8-bit ones, 5 and 6
+    exports.Set("mainCardFormats", Napi::Boolean::New(env, true));
 #endif
 #if defined(_WIN32)
     exports.Set("_copyPoolSelfTest", Napi::Function::New(env, CopyPoolSelfTestJs));

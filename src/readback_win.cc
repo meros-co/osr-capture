@@ -1,7 +1,8 @@
 // Windows backend: open Electron's shared D3D11 texture, optionally convert BGRA -> UYVY/UYVA on the GPU
 // with a compute shader, and read the result back to a CPU buffer.
 //
-// format: 0 = BGRA (raw copy), 1 = UYVY (opaque, width*2*height), 2 = UYVA (UYVY plane + width*height alpha).
+// format: 0 = BGRA (raw copy), 1 = UYVY (opaque, width*2*height), 2 = UYVA (UYVY plane + width*height alpha),
+// 5/6 = UYVY limited range, BT.709/BT.601 (the 8-bit card formats of osr_readback.h).
 // For UYVY/UYVA the conversion runs on the GPU (no CPU color-conversion traffic) and the smaller converted
 // buffer is what gets read back. Each pool entry owns an independent device/context so outputs run in
 // parallel; the immediate context is only ever used by one readback at a time.
@@ -1154,6 +1155,13 @@ struct ReadbackContext {
         dsOutUav.Reset();
         dsOutStaging.Reset();
         dsOutBufSize = 0;
+        scShader.Reset();
+        scI420Shader.Reset();
+        scCardShader.Reset();
+        scParamsCb.Reset();
+        targetSlots.clear();
+        dummySrv.Reset();
+        dummyTex.Reset();
         flushQuery.Reset();
         pendingBgra.clear();
         pendingTotal = pendingScaledTotal = 0;
@@ -1951,6 +1959,17 @@ struct ReadbackContext {
         return true;
     }
 
+    // Formats 5/6, the 8-bit card formats, at the source's size.
+    bool ReadbackCard(ID3D11Texture2D* shared, uint32_t width, uint32_t height, int format, std::vector<uint8_t>& out, std::string& err) {
+        if (!ConvertToStaging(shared, width, height, format, err)) return false;
+        D3D11_MAPPED_SUBRESOURCE map = {};
+        if (FAILED(context->Map(outStaging.Get(), 0, D3D11_MAP_READ, 0, &map))) { err = "Map failed"; return false; }
+        out.resize((size_t)width * 2 * height);
+        ParallelStreamCopyFromWC(out.data(), map.pData, out.size(), 8);
+        context->Unmap(outStaging.Get(), 0);
+        return true;
+    }
+
     // GPU BGRA->RGBA swizzle readback (format 3, WebRTC). Same size as BGRA; the swizzle runs on the GPU so the
     // main process never does the channel swap. Mirrors ReadbackConvert but outputs full-res RGBA.
     // Also the format-0 path whenever a video layer is active: a plain BGRA copy cannot composite, and
@@ -1997,6 +2016,7 @@ struct ReadbackContext {
     // staging path for all formats — on the 11On12 device classic buffers/staging work unchanged; the
     // Stage-2 READBACK-heap copy-out is wired only into the two-phase convert path (the NDI hot path).
     bool Readback(uintptr_t handle, uint32_t width, uint32_t height, int format, std::vector<uint8_t>& out, std::string& err) {
+        videoOn = mediaOn = false;  // no layer on this path; the last consume on this context may have left one
         ComPtr<ID3D11Texture2D> shared;
         if (!OpenSharedTex(handle, shared, err)) return false;
 
@@ -2006,9 +2026,8 @@ struct ReadbackContext {
 
         bool ok;
         if (format == 1 || format == 2) ok = ReadbackConvert(shared.Get(), width, height, format == 2, out, err);
+        else if (osrcap::IsPackedCard(format)) ok = ReadbackCard(shared.Get(), width, height, format, out, err);
         else if (format == 3) ok = ReadbackRgba(shared.Get(), width, height, false, out, err);
-        // a plain BGRA copy cannot composite, so a layer forces the shader path
-        else if (videoOn) ok = ReadbackRgba(shared.Get(), width, height, true, out, err);
         else ok = ReadbackBgra(shared.Get(), width, height, out, err);
 
         if (haveKeyedMutex) keyedMutex->ReleaseSync(0);
@@ -2064,10 +2083,44 @@ struct ReadbackContext {
         return true;
     }
 
+    // The same for the 8-bit card formats (5/6): the pass their targets use, at the source's size.
+    bool DispatchCard(ID3D11Texture2D* shared, uint32_t width, uint32_t height, int format, std::string& err) {
+        if (width & 1) { err = "odd width unsupported for UYVY"; return false; }
+        if (!EnsureScShader()) { err = "scale-convert shader init failed"; return false; }
+        const size_t total = (size_t)width * 2 * height;
+        if (!EnsureOutBuffer(total)) { err = "output buffer creation failed"; return false; }
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+        sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        if (FAILED(device->CreateShaderResourceView(shared, &sv, &srv))) { err = "SRV creation failed"; return false; }
+        ScParams p{ width, height, width, height, (uint32_t)format, (uint32_t)total, 0, 0, videoOn ? 1u : 0u, videoW, videoH, (uint32_t)videoFormat };
+        context->UpdateSubresource(scParamsCb.Get(), 0, nullptr, &p, 0, 0);
+        ID3D11ShaderResourceView* srvs[] = { srv.Get(), VideoSrv() };
+        ID3D11UnorderedAccessView* uavs[] = { outUav.Get() };
+        ID3D11Buffer* cbs[] = { scParamsCb.Get() };
+        context->CSSetShader(scCardShader.Get(), nullptr, 0);
+        context->CSSetShaderResources(0, 2, srvs);
+        context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+        context->CSSetConstantBuffers(0, 1, cbs);
+        context->Dispatch((width / 2 + 7) / 8, (height + 7) / 8, 1);
+        ID3D11ShaderResourceView* nullSrv[] = { nullptr, nullptr };
+        ID3D11UnorderedAccessView* nullUav[] = { nullptr };
+        context->CSSetShaderResources(0, 2, nullSrv);
+        context->CSSetUnorderedAccessViews(0, 1, nullUav, nullptr);
+        return true;
+    }
+
+    // the main pass of a packed format: 1, 2, 5 or 6
+    bool DispatchMain(ID3D11Texture2D* shared, uint32_t width, uint32_t height, int format, std::string& err) {
+        return osrcap::IsPackedCard(format) ? DispatchCard(shared, width, height, format, err) : DispatchConvert(shared, width, height, format == 2, err);
+    }
+
     // GPU-convert the shared texture into outStaging (no CPU read yet). Mirrors ReadbackConvert up to the copy.
-    bool ConvertToStaging(ID3D11Texture2D* shared, uint32_t width, uint32_t height, bool alpha, std::string& err) {
+    bool ConvertToStaging(ID3D11Texture2D* shared, uint32_t width, uint32_t height, int format, std::string& err) {
         InvalidateOn12OutBuffer();  // classic-staging consumer: never reuse an on12-wrapped outBuf
-        if (!DispatchConvert(shared, width, height, alpha, err)) return false;
+        if (!DispatchMain(shared, width, height, format, err)) return false;
         context->CopyResource(outStaging.Get(), outBuf.Get());
         return true;
     }
@@ -2099,7 +2152,7 @@ struct ReadbackContext {
 
         bool ok = true;
         pendingOn12 = false;
-        if (format == 1 || format == 2) {
+        if (format == 1 || format == 2 || osrcap::IsPackedCard(format)) {
             pendingIsConvert = true;
             const size_t uyvySize = (size_t)width * 2 * height;
             pendingTotal = (format == 2) ? uyvySize + (size_t)width * height : uyvySize;
@@ -2109,11 +2162,11 @@ struct ReadbackContext {
                 pendingOn12 = true;
                 ID3D11Resource* wrapped[] = {outBuf.Get()};
                 on12->AcquireWrappedResources(wrapped, 1);
-                ok = DispatchConvert(shared.Get(), width, height, format == 2, err);
+                ok = DispatchMain(shared.Get(), width, height, format, err);
                 on12->ReleaseWrappedResources(wrapped, 1);
             } else {
                 // classic WC-staging path — also the per-frame fallback when the on12 buffers can't be built
-                ok = ConvertToStaging(shared.Get(), width, height, format == 2, err);
+                ok = ConvertToStaging(shared.Get(), width, height, format, err);
             }
         } else {
             // BGRA (multi-consumer / non-off-main): no split benefit; do the full read now into a vector.

@@ -1228,7 +1228,8 @@ bool GlThread::ConsumeOnThread(const std::vector<DmabufPlane>& planes, uint64_t 
         err = "no dmabuf planes / empty frame";
         return false;
     }
-    if ((format == 1 || format == 2) && (w & 1)) {
+    const bool card = IsPackedCard(format);
+    if ((format == 1 || format == 2 || card) && (w & 1)) {
         err = "odd width unsupported for UYVY/UYVA";
         return false;
     }
@@ -1288,7 +1289,7 @@ bool GlThread::ConsumeOnThread(const std::vector<DmabufPlane>& planes, uint64_t 
     // ---- layout ------------------------------------------------------------------------------------------
     int mainTexW;
     size_t mainBytes;
-    if (format == 1 || format == 2) {
+    if (format == 1 || format == 2 || card) {
         mainTexW = (int)(w / 2);  // RGBA8 texel = U Y0 V Y1
         mainBytes = (size_t)w * 2 * h;
     } else {
@@ -1415,7 +1416,9 @@ bool GlThread::ConsumeOnThread(const std::vector<DmabufPlane>& planes, uint64_t 
     const int smallH = haveShare ? shareH : (int)h;
 
     const Program& mainProg = (format == 1 || format == 2) ? pUyvy_ : (format == 3 ? pRgba_ : pBgra_);
-    DrawTo(mainProg, ks.fboMain, mainTexW, (int)h, srcTex, (int)w, (int)h);
+    // the card shaders are those of the targets, so they need the size in pixels
+    if (card) DrawToSized(pCard_[format - 5], ks.fboMain, mainTexW, (int)h, (int)w, (int)h, srcTex, (int)w, (int)h, false);
+    else DrawTo(mainProg, ks.fboMain, mainTexW, (int)h, srcTex, (int)w, (int)h);
     if (format == 2) DrawTo(pAlpha_, ks.fboAlpha, (int)alphaTexW, (int)h, srcTex, (int)w, (int)h);
     if (wantScaled) {
         const bool viaShare = haveShare && (int)dstW <= smallW && (int)dstH <= smallH;
